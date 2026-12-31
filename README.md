@@ -21,8 +21,14 @@
 - **Action（操作）按钮防闪退与动态状态显示**
   - 在 Magisk / KernelSU / APatch 管理器中点击操作按钮时，操作完成后自动等待 5 秒再关闭窗口，方便查看 PID、控制台地址和 Wi-Fi IP；
   - 无论通过开机自启、后台守护重拉，还是点击 Action 启停，都会实时同步更新 `module.prop` 描述信息：
-    - `[🟢 正在运行中 | PID: 1234 1235] ...`
+    - `[🟢 运行中 | PID: 1234 1235] ...`
+    - `[⏸ 息屏暂停] ...`
     - `[🔴 已停止] ...`
+- **息屏自动暂停 / 亮屏自动恢复（省电优化）**
+  - 通过 `dumpsys power` 检测 `mWakefulness=Awake`（兼容 AOD 息屏显示，避免误判背光亮度）并结合 `date +%s` 墙钟计时（不受深度休眠阻塞 `sleep` 影响）：
+    - 息屏满 **5 分钟**（`300s`）自动优雅停止 Syncthing（`SIGTERM` → 超时 `SIGKILL`），写入 `.screen_paused` 标记并更新状态为 `[⏸ 息屏暂停]`；
+    - 亮屏持续满 **2 分钟**（`120s`）后自动恢复启动；
+    - 尊重手动停止标记 `.stopped`，手动通过 Action 启停时会同步清理 `.screen_paused`。
 - **无损挂载 `/system/etc/resolv.conf`**
   - 解决官方静态编译 Go 二进制在 Android 上缺少 `/etc/resolv.conf` 导致无法解析全局发现服务器（`discovery.syncthing.net`）与中继服务器域名的问题。
 
@@ -38,6 +44,7 @@
 | `/data/media/0/.syncthing/config.xml` | Syncthing 配置文件 |
 | `/data/media/0/.syncthing/syncthing.log` | Syncthing 运行日志（超 2MB 自动轮转为 `syncthing.log.1`） |
 | `/data/media/0/.syncthing/.stopped` | 手动停止标记文件（点击 Action 停止时生成，重启或再次点击时清除） |
+| `/data/media/0/.syncthing/.screen_paused` | 息屏自动暂停标记文件（息屏 5 分钟后生成，亮屏 2 分钟或手动操作时清除） |
 
 ---
 
@@ -50,6 +57,13 @@
 4. 安装完成后重启设备，首次解锁屏幕后后台自动运行；
 5. 在手机浏览器打开 **`http://127.0.0.1:8384`** 访问控制台（建议首次进入后在设置中设置 GUI 用户名和密码）；
 6. 添加同步文件夹时，路径填写 `/data/media/0/...` 即可获得最快性能体验。
+
+### 可选：`config.xml` 省电建议
+
+若希望进一步降低后台唤醒与重试频率，可在 `/data/media/0/.syncthing/config.xml` 中手动调整（模块本身不会覆盖你的配置文件）：
+- `reconnectionIntervalS`: `20` → `300`
+- `autoUpgradeIntervalH`: `12` → `0`（由模块安装/CI 统一管理二进制更新）
+- `stunKeepaliveMinS`: `20` → `300`
 
 ---
 

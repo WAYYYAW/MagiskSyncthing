@@ -6,12 +6,13 @@ DATA_DIR="/data/media/0/.syncthing"
 BIN="$DATA_DIR/syncthing"
 LOGFILE="$DATA_DIR/syncthing.log"
 STOPPED_FLAG="$DATA_DIR/.stopped"
+SCREEN_PAUSED_FLAG="$DATA_DIR/.screen_paused"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="Run Syncthing natively under media_rw user (UID 1023) to sync /data/media/0 seamlessly. WebUI: http://127.0.0.1:8384."
 
 update_description() {
     if [ -f "$PROP_FILE" ]; then
-        sed -i "s|^description=.*|description=$1 $BASE_DESC|" "$PROP_FILE" 2>/dev/null
+        sed -i "s#^description=.*#description=$1 $BASE_DESC#" "$PROP_FILE" 2>/dev/null
     fi
 }
 
@@ -21,6 +22,7 @@ if pgrep -f "^$BIN" >/dev/null 2>&1; then
     
     # 设置手动停止标记，避免被 service.sh 守护进程立刻重启
     touch "$STOPPED_FLAG"
+    rm -f "$SCREEN_PAUSED_FLAG"
     
     # 优雅退出：发送 SIGTERM
     pkill -TERM -f "^$BIN"
@@ -52,8 +54,8 @@ if pgrep -f "^$BIN" >/dev/null 2>&1; then
 else
     echo "[*] 启动 Syncthing (用户: media_rw / 1023, 附加组: inet / 3003)..."
     
-    # 清除手动停止标记
-    rm -f "$STOPPED_FLAG"
+    # 清除手动停止与息屏暂停标记
+    rm -f "$STOPPED_FLAG" "$SCREEN_PAUSED_FLAG"
     
     # 检查并恢复二进制
     if [ ! -f "$BIN" ]; then

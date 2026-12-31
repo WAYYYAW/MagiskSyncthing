@@ -6,10 +6,15 @@ DATA_DIR="/data/media/0/.syncthing"
 BIN="$DATA_DIR/syncthing"
 LOGFILE="$DATA_DIR/syncthing.log"
 STOPPED_FLAG="$DATA_DIR/.stopped"
+SCREEN_PAUSED_FLAG="$DATA_DIR/.screen_paused"
 BOOTLOG="$MODDIR/service.log"
 WATCHDOG_PID_FILE="$MODDIR/watchdog.pid"
 PROP_FILE="$MODDIR/module.prop"
 BASE_DESC="Run Syncthing natively under media_rw user (UID 1023) to sync /data/media/0 seamlessly. WebUI: http://127.0.0.1:8384."
+
+SCREEN_OFF_STOP_S=300
+SCREEN_ON_RESUME_S=120
+CHECK_INTERVAL_S=30
 
 log_boot() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$BOOTLOG" 2>/dev/null
@@ -17,7 +22,7 @@ log_boot() {
 
 update_description() {
     if [ -f "$PROP_FILE" ]; then
-        sed -i "s|^description=.*|description=$1 $BASE_DESC|" "$PROP_FILE" 2>/dev/null
+        sed -i "s#^description=.*#description=$1 $BASE_DESC#" "$PROP_FILE" 2>/dev/null
     fi
 }
 
@@ -47,7 +52,7 @@ update_description "[⏳ 等待启动]"
     done
     log_boot "storage decrypted and $DATA_DIR ready"
 
-    rm -f "$STOPPED_FLAG"
+    rm -f "$STOPPED_FLAG" "$SCREEN_PAUSED_FLAG"
 
     # 3. 检查并同步可执行文件
     if [ ! -f "$BIN" ] || [ -f "$MODDIR/syncthing" -a "$MODDIR/syncthing" -nt "$BIN" ]; then
@@ -96,22 +101,94 @@ update_description "[⏳ 等待启动]"
         fi
     }
 
-    if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
-        start_syncthing
+    stop_syncthing() {
+        if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
+            return 0
+        fi
+        log_boot "stopping syncthing ($1)..."
+        pkill -TERM -f "^$BIN" 2>/dev/null
+        for i in 1 2 3 4 5; do
+            pgrep -f "^$BIN" >/dev/null 2>&1 || break
+            sleep 1
+        done
+        if pgrep -f "^$BIN" >/dev/null 2>&1; then
+            log_boot "syncthing SIGTERM timeout, sending SIGKILL"
+            pkill -KILL -f "^$BIN" 2>/dev/null
+            sleep 1
+        fi
+    }
+
+    is_screen_on() {
+        case "$(dumpsys power 2>/dev/null | grep -m1 'mWakefulness=')" in
+            *mWakefulness=Awake*) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+
+    NOW=$(date +%s)
+    if is_screen_on; then
+        ON_SINCE="$NOW"
+        OFF_SINCE=""
+        if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
+            start_syncthing
+        fi
+    else
+        ON_SINCE=""
+        OFF_SINCE="$NOW"
+        if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
+            start_syncthing
+        fi
+        log_boot "screen off at startup, will auto-pause after ${SCREEN_OFF_STOP_S}s"
     fi
 
-    log_boot "entering watchdog loop"
+    log_boot "entering watchdog loop (off_stop=${SCREEN_OFF_STOP_S}s, on_resume=${SCREEN_ON_RESUME_S}s)"
 
-    # 4. 持续守护进程
+    # 4. 持续守护进程（息屏 5 分钟自动暂停，亮屏 2 分钟自动恢复）
     while true; do
-        sleep 30
+        sleep "$CHECK_INTERVAL_S"
         [ -f "$MODDIR/disable" ] && { update_description "[🔴 模块已禁用]"; exit 0; }
-        [ -f "$STOPPED_FLAG" ] && continue
 
-        if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
-            update_description "[⏳ 正在重启...]"
-            log_boot "syncthing not running, restarting..."
-            start_syncthing
+        if [ -f "$STOPPED_FLAG" ]; then
+            ON_SINCE=""
+            OFF_SINCE=""
+            continue
+        fi
+
+        NOW=$(date +%s)
+        if is_screen_on; then
+            OFF_SINCE=""
+            [ -z "$ON_SINCE" ] && ON_SINCE="$NOW"
+
+            if [ -f "$SCREEN_PAUSED_FLAG" ]; then
+                ON_ELAPSED=$((NOW - ON_SINCE))
+                if [ "$ON_ELAPSED" -ge "$SCREEN_ON_RESUME_S" ]; then
+                    rm -f "$SCREEN_PAUSED_FLAG"
+                    log_boot "screen on for ${ON_ELAPSED}s, resuming syncthing"
+                    if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
+                        start_syncthing
+                    fi
+                fi
+            else
+                if ! pgrep -f "^$BIN" >/dev/null 2>&1; then
+                    update_description "[⏳ 正在重启...]"
+                    log_boot "syncthing not running, restarting..."
+                    start_syncthing
+                fi
+            fi
+        else
+            ON_SINCE=""
+            [ -z "$OFF_SINCE" ] && OFF_SINCE="$NOW"
+
+            if [ ! -f "$SCREEN_PAUSED_FLAG" ]; then
+                OFF_ELAPSED=$((NOW - OFF_SINCE))
+                if [ "$OFF_ELAPSED" -ge "$SCREEN_OFF_STOP_S" ]; then
+                    touch "$SCREEN_PAUSED_FLAG"
+                    chown 1023:1023 "$SCREEN_PAUSED_FLAG" 2>/dev/null
+                    stop_syncthing "screen off for ${OFF_ELAPSED}s"
+                    update_description "[⏸ 息屏暂停]"
+                    log_boot "syncthing paused due to screen off (${OFF_ELAPSED}s)"
+                fi
+            fi
         fi
     done
 ) </dev/null >/dev/null 2>&1 &
